@@ -22,44 +22,26 @@ jobs:
           cmake --build build-pc -j"$(nproc)"
           python3 stressrom/build.py
           python3 bananads/tests/ds2dtest/build.py
-      - name: Hashes per frame, straight against reloaded
+      - name: Pictures, interpreter, off and on, straight and reloaded at 120
         run: |
-          run() {  # dir rom jit vbl reload_at scale
+          run() {  # dir rom vbl reload_at direct scale
             rm -rf "$1"; mkdir -p "$1"
-            ./build-pc/bananads --frontend headless --set headless.frames=300 --set headless.dump_every=0 \
-              --set headless.ram_hash="$1/hash.txt" --set jit=$3 --set core.frame_at_vblank=$4 \
-              --set headless.reload_at=$5 --set render.scale=$6 --set save.dir="$1" --set wifi.dns=off \
-              --set resume.on_start=off "$2" > "$1/log.txt" 2>&1
+            ./build-pc/bananads --frontend headless --set headless.frames=300 --set headless.dump_dir="$1" \
+              --set headless.dump_every=10 --set headless.direct=$5 --set headless.ram_hash="$1/hash.txt" --set jit=off \
+              --set core.frame_at_vblank=$3 --set headless.reload_at=$4 --set render.scale=$6 --set save.dir="$1" \
+              --set wifi.dns=off --set resume.on_start=off "$2" > "$1/log.txt" 2>&1
           }
-          first() { diff "$1/hash.txt" "$2/hash.txt" | grep -m1 '^<' | awk '{print "first differing frame:", $2}' || true; }
+          cmpdirs() {  # a b: the dumped frames that differ, and whether the RAM hashes are the same
+            d=""; for f in "$1"/frame*.ppm; do g="$2/${f#$1/}"; cmp -s "$f" "$g" || d="$d ${f#$1/frame}"; done
+            echo "  $1 vs $2: RAM $(cmp -s "$1/hash.txt" "$2/hash.txt" && echo same || echo "differs from frame $(diff "$1/hash.txt" "$2/hash.txt" | grep -m1 '^<' | cut -d' ' -f2)"); pictures differ at:${d:- none}" | sed 's/\.ppm//g'
+          }
           for rom in stressrom/out/dsstress-L5.nds bananads/tests/ds2dtest/ds2dtest.nds; do
-            for jit in off on; do
-              for v in off on; do
-                for scale in 1 2; do
-                  run s "$rom" $jit $v -1 $scale
-                  for at in 60 120 121; do
-                    run r "$rom" $jit $v $at $scale
-                    echo "$(basename $rom) jit=$jit vbl=$v ${scale}x reload@$at: $(first s r | head -1) $(cmp -s s/hash.txt r/hash.txt && echo SAME)"
-                    st3=$(ls r/*.3.mst); st4=$(ls r/*.4.mst)
-                    if cmp -s "$st3" "$st4"; then echo "   save/load/save: identical ($(stat -c%s "$st3") bytes)"
-                    else
-                      echo "   save/load/save: DIFFER, $(cmp -l "$st3" "$st4" | wc -l) bytes; first offsets:"
-                      cmp -l "$st3" "$st4" | head -8 | sed 's/^/     /'
-                      python3 - "$st3" "$st4" <<'EOF'
-          import sys, re
-          a = open(sys.argv[1], 'rb').read(); b = open(sys.argv[2], 'rb').read()
-          offs = [i for i in range(min(len(a), len(b))) if a[i] != b[i]]
-          # melonDS sections start with a 4-character tag and a 4-byte length; name each differing offset's section
-          tags = [(m.start(), m.group().decode()) for m in re.finditer(rb'[A-Z][A-Z0-9]{2}[A-Z0-9 ]', a)]
-          seen = {}
-          for o in offs:
-              t = max((t for t in tags if t[0] <= o), default=(0, '?'))
-              seen.setdefault(t[1] + '@' + str(t[0]), []).append(o)
-          for k, v in list(seen.items())[:12]: print('     section', k, len(v), 'bytes, first at', v[0])
-          EOF
-                    fi
-                  done
-                done
+            for scale in 1 2; do
+              for direct in on off; do
+                echo "$(basename $rom) ${scale}x direct=$direct"
+                run A "$rom" off -1 $direct $scale; run B "$rom" on -1 $direct $scale
+                run C "$rom" off 120 $direct $scale; run D "$rom" on 120 $direct $scale
+                cmpdirs A B; cmpdirs A C; cmpdirs B D; cmpdirs C D
               done
             done
           done
