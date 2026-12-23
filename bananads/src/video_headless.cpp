@@ -136,7 +136,7 @@ int run_headless(Emu& emu, const Config& cfg) {
         }
         for (int n; (n = emu.audio(snd.data(), 4096)) > 0;)  // drain it, as a sound device would
             if (af) fwrite(snd.data(), sizeof(int16_t) * 2, n, af);
-        if (done + 1 == reload && !(emu.save_state(3) && emu.load_state(3)))
+        if (done + 1 == reload && !(emu.save_state(3) && emu.load_state(3) && emu.save_state(4)))  // (diag: 4 = saved again right after the load)
             Log(LogLevel::Error, "[headless] headless.reload_at: the state didn't save and load back\n");
         if (window > 0 && done >= from) {
             const auto now = std::chrono::steady_clock::now();

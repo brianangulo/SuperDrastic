@@ -1,0 +1,65 @@
+# Diagnostic only (branch diag/vbl-reload, not for merging): why a savestate reload with core.frame_at_vblank on gives
+# different frames later. Per mode: main RAM's hash after every frame, straight and reloaded at frame 120, and the
+# first frame where they part; and a state saved, loaded and saved again at once, compared byte for byte.
+name: vbl-diag
+on:
+  push:
+    branches: ['diag/**']
+
+jobs:
+  diag:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake g++ python3 pkg-config libsdl2-dev libasound2-dev \
+            libenet-dev libdrm-dev
+      - name: PC build
+        run: |
+          cmake -S bananads -B build-pc -DBANANADS_LAN=ON
+          cmake --build build-pc -j"$(nproc)"
+          python3 stressrom/build.py
+          python3 bananads/tests/ds2dtest/build.py
+      - name: Hashes per frame, straight against reloaded
+        run: |
+          run() {  # dir rom jit vbl reload_at scale
+            rm -rf "$1"; mkdir -p "$1"
+            ./build-pc/bananads --frontend headless --set headless.frames=300 --set headless.dump_every=0 \
+              --set headless.ram_hash="$1/hash.txt" --set jit=$3 --set core.frame_at_vblank=$4 \
+              --set headless.reload_at=$5 --set render.scale=$6 --set save.dir="$1" --set wifi.dns=off \
+              --set resume.on_start=off "$2" > "$1/log.txt" 2>&1
+          }
+          first() { diff "$1/hash.txt" "$2/hash.txt" | grep -m1 '^<' | awk '{print "first differing frame:", $2}' || true; }
+          for rom in stressrom/out/dsstress-L5.nds bananads/tests/ds2dtest/ds2dtest.nds; do
+            for jit in off on; do
+              for v in off on; do
+                for scale in 1 2; do
+                  run s "$rom" $jit $v -1 $scale
+                  for at in 60 120 121; do
+                    run r "$rom" $jit $v $at $scale
+                    echo "$(basename $rom) jit=$jit vbl=$v ${scale}x reload@$at: $(first s r | head -1) $(cmp -s s/hash.txt r/hash.txt && echo SAME)"
+                    st3=$(ls r/*.3.mst); st4=$(ls r/*.4.mst)
+                    if cmp -s "$st3" "$st4"; then echo "   save/load/save: identical ($(stat -c%s "$st3") bytes)"
+                    else
+                      echo "   save/load/save: DIFFER, $(cmp -l "$st3" "$st4" | wc -l) bytes; first offsets:"
+                      cmp -l "$st3" "$st4" | head -8 | sed 's/^/     /'
+                      python3 - "$st3" "$st4" <<'EOF'
+          import sys, re
+          a = open(sys.argv[1], 'rb').read(); b = open(sys.argv[2], 'rb').read()
+          offs = [i for i in range(min(len(a), len(b))) if a[i] != b[i]]
+          # melonDS sections start with a 4-character tag and a 4-byte length; name each differing offset's section
+          tags = [(m.start(), m.group().decode()) for m in re.finditer(rb'[A-Z][A-Z0-9]{2}[A-Z0-9 ]', a)]
+          seen = {}
+          for o in offs:
+              t = max((t for t in tags if t[0] <= o), default=(0, '?'))
+              seen.setdefault(t[1] + '@' + str(t[0]), []).append(o)
+          for k, v in list(seen.items())[:12]: print('     section', k, len(v), 'bytes, first at', v[0])
+          EOF
+                    fi
+                  done
+                done
+              done
+            done
+          done
